@@ -33,6 +33,11 @@ Personal Claude plugin with skills, agents, and hooks for development workflows.
 ### Factory Droid
 
 ```
+# Install
 droid plugin marketplace add harrismcc/skills
 droid plugin install harris-skills@harrismcc-skills
+
+# Update
+droid plugin marketplace update skills
+droid plugin update harris-skills@skills
 ```
