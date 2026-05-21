@@ -1,0 +1,20 @@
+skills/implement-with-worklog/SKILL.md
+  s_4ce1076b4f5b82::t_17a8174fd83ff0 10-14
+  s_4ce1076b4f5b82::t_068b406bbbacf0 15
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.11",
+  "base_commit_sha": "ac73c6eec8fdc237374777cf2a1f7f02738dbb6b",
+  "prompts": {},
+  "sessions": {
+    "s_4ce1076b4f5b82": {
+      "agent_id": {
+        "tool": "droid",
+        "id": "f4ebcb83-880d-4b70-940f-17bb30031b0b",
+        "model": "custom:GPT-5.5"
+      },
+      "human_author": "harrismcc <git@harrismccullers.com>"
+    }
+  }
+}
