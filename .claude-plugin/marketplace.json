@@ -23,6 +23,7 @@
         "./skills/bug-fix-loop",
         "./skills/fix-pr-comments",
         "./skills/implement-with-worklog",
+        "./skills/fix-ci",
         "./skills/pr"
       ],
       "agents": [
