@@ -12,14 +12,15 @@ flowchart LR
     Start(["Start"]) --> DetectPR["Detect PR\n(branch or user input)"]
     DetectPR --> DirtyCheck{"Working tree\nclean?"}
     DirtyCheck -- No --> Abort(["Abort"])
-    DirtyCheck -- Yes --> Fetch["Fetch unresolved\nreview threads\n(gh GraphQL API)"]
+    DirtyCheck -- Yes --> Explore["Explore PR intent\n(diff, description,\nLinear ticket, context)"]
+    Explore --> Fetch["Fetch unresolved\nreview threads\n(gh GraphQL API)"]
     Fetch --> Dedupe["Dedupe logically\nidentical comments"]
     Dedupe --> Conflicts{"Any comments\nconflict?"}
     Conflicts -- Yes --> AskUser["Flag conflicts,\nask user to resolve"]
     AskUser --> Triage
     Conflicts -- No --> Triage["Dispatch\npr-comment-triager\n(category + severity +\nrationale + fix/skip rec)"]
     Triage --> SkipReview{"Any skip\nrecommendations?"}
-    SkipReview -- Yes --> ConfirmSkip["Ask user per-comment:\napprove skip or reject"]
+    SkipReview -- Yes --> ConfirmSkip["Ask user per-comment:\ndon't fix + reply\nor fix it"]
     ConfirmSkip --> GenVerify
     SkipReview -- No --> GenVerify["Generate verification\nsteps for non-skipped\ncomments"]
     GenVerify --> WriteJSON["Write\n/tmp/pr-number/comments.json"]
@@ -69,7 +70,33 @@ flowchart LR
 
 3. Store the PR number for use in subsequent steps.
 
-### Step 2: Fetch Unresolved Review Threads
+### Step 2: Explore PR Intent Before Reading Comments
+
+Before fetching review comments, build an independent understanding of what the PR is trying to accomplish. Do this first so later triage is not anchored by reviewer comments.
+
+Gather and summarize:
+- PR title, description, branch, and linked issues/tickets:
+  ```bash
+  gh pr view --json title,body,url,headRefName,baseRefName,closingIssuesReferences
+  ```
+- The PR diff and changed files:
+  ```bash
+  gh pr diff
+  gh pr view --json files
+  ```
+- Relevant Linear ticket(s), if referenced in the PR title/body/branch/comments or `closingIssuesReferences`. Use available Linear tools when possible; otherwise use the issue URL or identifier surfaced by the PR.
+- Local code context around the changed files, including nearby tests and existing patterns.
+
+Create a short working intent summary that captures:
+- The product/engineering goal of the PR
+- The intended behavior and important constraints
+- What the diff appears to change
+- Any explicit scope boundaries from the PR or ticket
+- Any risk areas where review comments should be evaluated carefully
+
+Use this summary as context for deduplication, conflict detection, skeptical triage, fix decisions, and user questions. Do not treat the summary as final truth; update it if later evidence contradicts it.
+
+### Step 3: Fetch Unresolved Review Threads
 
 Fetch all unresolved review threads using the GitHub GraphQL API:
 
@@ -115,7 +142,7 @@ For each unresolved thread, extract:
 - File path and line number
 - Author login
 
-### Step 3: Deduplicate and Detect Conflicts
+### Step 4: Deduplicate and Detect Conflicts
 
 **Deduplication:** Review all unresolved comments and identify logically identical ones u2014 different reviewers asking for the same change. Merge these into a single entry with multiple `githubLinks` and `threadIds`. Use AI judgment: only merge comments that are truly asking for the same thing, not just comments on the same file/line.
 
@@ -124,9 +151,11 @@ For each unresolved thread, extract:
 2. Ask the user to pick a direction for each conflict
 3. Only proceed after the user resolves all conflicts
 
-### Step 4: Triage Comments
+### Step 5: Triage Comments with a Skeptical Lens
 
-Dispatch the `pr-comment-triager` agent (located at `agents/pr-comment-triager.md` relative to the plugin root) **once** with the full deduplicated list. The triager assesses each comment with a critical lens and returns a structured triage per comment.
+Dispatch the `pr-comment-triager` agent (located at `agents/pr-comment-triager.md` relative to the plugin root) **once** with the full deduplicated list and the PR intent summary from Step 2. The triager assesses each comment with a skeptical, evidence-based lens and returns a structured triage per comment.
+
+The triager must not accept comments at face value. For each comment, compare the request against the PR intent, Linear ticket, changed code, surrounding code patterns, and actual risk. A comment should be recommended for `skip` when it is factually incorrect, already addressed, out of scope, conflicts with the ticket/PR intent, requests an undesirable design, would introduce unnecessary complexity, or is too ambiguous to implement safely without user/product input.
 
 **Triager prompt template:**
 ```
@@ -135,13 +164,16 @@ Triage this batch of PR review comments.
 PR: <title>
 <optional PR description>
 
+Independent PR intent summary:
+<summary from Step 2, including Linear/ticket context and observed scope>
+
 Comments (JSON):
 <deduplicated array with id, text, filePath, githubLinks, threadIds>
 
-Apply a critical lens. For each comment return:
+Apply a skeptical, evidence-based lens. Do not assume reviewer comments are correct. For each comment return:
 - category (BUG | BEHAVIOR | STYLE | ERROR_HANDLING | TESTS)
 - severity (P0 | P1 | P2 | P3)
-- rationale (short critical assessment)
+- rationale (short critical assessment grounded in PR intent, ticket context, diff, and code evidence)
 - recommendation (fix | skip)
 - skipReason (reply-ready text if skipping, else null)
 - resolveWhenSkipped (true only if skipped thread should be resolved because it is duplicate, already fixed, superseded, or otherwise no longer actionable; false otherwise)
@@ -154,17 +186,18 @@ Merge the triager's output into each comment entry (match by `id`). Then handle 
 1. Filter entries where `recommendation === "skip"`.
 2. For each skip candidate, **present it to the user one at a time** using `AskUser` with a binary choice:
    - Include: comment text, file path, rationale, and the proposed reply (`skipReason`).
+   - Include the PR/ticket/diff evidence that makes the comment invalid, irrelevant, out of scope, or a bad idea.
    - Include whether the triager recommends resolving the thread after the reply (`resolveWhenSkipped`) and why.
-   - Options: `Approve skip` / `Reject - fix it`.
+   - Options: `Don't fix - reply` / `Fix it`.
 3. Apply the user's decision:
-   - **Approve skip** → set `skipped: true`, keep `skipReason`.
-   - **Reject** → set `skipped: false`, `recommendation: "fix"`, `skipReason: null`.
+   - **Don't fix - reply** → set `skipped: true`, keep `skipReason`.
+   - **Fix it** → set `skipped: false`, `recommendation: "fix"`, `skipReason: null`.
 
 Non-skip comments pass through unchanged.
 
 For skipped comments, also decide whether the thread should be resolved after replying. Set `resolveWhenSkipped: true` only when the comment is already fully addressed or no longer actionable (for example: duplicate of another fixed thread, already fixed in the current branch, superseded by nearby code, or factually invalid with clear evidence). Set `resolveWhenSkipped: false` when the reviewer should still confirm or respond (for example: subjective disagreement, scope disagreement, product/design decision, or ambiguous request).
 
-### Step 5: Generate Verification Steps and Write comments.json
+### Step 6: Generate Verification Steps and Write comments.json
 
 For each **non-skipped** comment, generate `verificationSteps` u2014 freeform markdown describing what must be true for the fix to be correct. These should be conceptual ("ensure null inputs are handled gracefully") not prescriptive ("run `npm test`"). The verifier decides how to check.
 
@@ -202,9 +235,9 @@ Create the `/tmp/<pr-number>/` directory first:
 mkdir -p /tmp/<pr-number>
 ```
 
-### Step 6: Group and Dispatch Fixers
+### Step 7: Group and Dispatch Fixers
 
-**Only dispatch fixers for entries where `skipped !== true`.** Skipped entries are handled in Step 9.
+**Only dispatch fixers for entries where `skipped !== true`.** Skipped entries are handled in Step 10.
 
 Analyze `comments.json` to determine parallelization:
 - **Different files**: Comments touching different files can be fixed in parallel
@@ -234,7 +267,7 @@ Address the specific issues raised by the verifier.
 
 Use the `pr-comment-fixer` agent (located at `agents/pr-comment-fixer.md` relative to the plugin root).
 
-### Step 7: Verify and Commit
+### Step 8: Verify and Commit
 
 After each batch of fixers completes, dispatch `pr-comment-verifier` agents **in parallel** u2014 one per completed fix u2014 by issuing multiple Task tool calls in a single message. Verifiers for different comments are independent and must not be serialized.
 
@@ -263,7 +296,7 @@ Use the `pr-comment-verifier` agent (located at `agents/pr-comment-verifier.md` 
 - **Verified (committed):** Update `comments.json` u2014 set `addressed: true` and `isVerified: true` for that entry. Proceed to the next comment.
 - **Not verified:** Dispatch a new fixer with the verifier's feedback appended to the prompt. There is no retry limit u2014 continue until the fix is verified or the user intervenes.
 
-### Step 8: Push
+### Step 9: Push
 
 After all **non-skipped** comments in `comments.json` have `addressed: true` and `isVerified: true`:
 
@@ -276,7 +309,7 @@ Do NOT force push. If the push fails due to remote changes, pull and rebase firs
 git pull --rebase && git push
 ```
 
-### Step 9: Handle GitHub Threads
+### Step 10: Handle GitHub Threads
 
 Two paths, based on the entry's disposition:
 
@@ -323,7 +356,7 @@ Exception: if `resolveWhenSkipped: true`, resolve the thread after posting the r
 
 **IMPORTANT:** For fixed comments, only use `resolveReviewThread` — no comments, no reactions, no replies. For skipped comments, post exactly one reply per thread; additionally resolve only when `resolveWhenSkipped: true`. No other mutations are allowed.
 
-### Step 10: Report
+### Step 11: Report
 
 Output a summary:
 - Total comments found
@@ -356,10 +389,11 @@ This workflow is idempotent:
 ## Gotchas
 
 - Do not proceed if the working tree is dirty. Always check first.
+- Do not fetch or read PR comments before independently exploring PR intent, diff, Linear ticket context, and local code context.
 - Do not skip the deduplication step, even if there's only one reviewer.
 - Do not merge comments that are on the same file/line but about different issues.
-- Do not skip the triage step. Every comment must be triaged before fixing.
-- Do not auto-skip a comment without explicit user approval. Present each skip candidate one at a time.
+- Do not skip the skeptical triage step. Every comment must be evaluated against PR intent, ticket context, diff evidence, and local code context before fixing.
+- Do not auto-skip a comment without explicit user approval. Present each skip candidate one at a time with reasoning and the proposed reply.
 - Do not pass triage metadata (category, severity, rationale) into fixer prompts. It is metadata only.
 - Do not dispatch fixers for entries where `skipped === true`.
 - Do not let fixers commit. Only verifiers commit.
