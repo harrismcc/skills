@@ -24,6 +24,7 @@
         "./skills/fix-pr-comments",
         "./skills/implement-with-worklog",
         "./skills/fix-ci",
+        "./skills/pr-demo-video",
         "./skills/pr"
       ],
       "agents": [
