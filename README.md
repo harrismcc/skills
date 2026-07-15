@@ -11,7 +11,6 @@ Personal Claude plugin with skills, agents, and hooks for development workflows.
 
 - **brainstorming** — Explore intent, requirements, and design before implementation
 - **writing-plans** — Create structured plans from specs before touching code
-- **bug-fix-loop** — Fix bugs with a strict failing-evidence-first workflow
 - **fix-pr-comments** — Batch-resolve unresolved PR review comments
 - **code-review** — Review code changes for bugs and issues
 - **pr-spring-cleaning** — Clean up PR code
